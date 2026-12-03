@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PadBind
+GenericName=Controller Mapper
+Comment=Map USB gamepad controls to keyboard keys
+Exec=/usr/bin/padbind
+Icon=padbind
+Terminal=false
+Categories=Game;
+Keywords=gamepad;controller;keybind;keyboard;
+StartupWMClass=PadBind

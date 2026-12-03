@@ -27,6 +27,7 @@ try:
 except ImportError:
     raise SystemExit("Install dependencies: sudo apt install python3-evdev python3-tk; then use /usr/bin/python3.")
 
+VERSION = "0.11.1"
 OUTPUT_SETTLE_SECONDS = 1.0
 PROFILE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "padbind" / "profile.json"
 KEYS = {k: c for k, c in E.ecodes.items() if k.startswith("KEY_") and 0 < c < E.KEY_MAX}
@@ -176,7 +177,7 @@ class Pad:
 def pad_info(dev, companion=False):
     if isinstance(dev, ControllerDevice):
         return dev.pad
-    if dev.info.bustype != E.BUS_USB:
+    if dev.info.bustype != E.BUS_USB or dev.name == VIRTUAL_PAD_NAME:
         return None
     cap = dev.capabilities()
     buttons = sorted({c for c in cap.get(E.EV_KEY, ()) if button(c)})
@@ -516,6 +517,168 @@ def save_json(path, data):
     finally:
         Path(temp).unlink(missing_ok=True)
 
+VIRTUAL_PAD_NAME = "PadBind filtered controller"
+
+
+def axis_neutral(code, info):
+    if code in HATS:
+        return 0
+    if directions(code, info) == (1,):
+        return info.min
+    return (info.min + info.max + 1) // 2
+
+
+class NativeFilter:
+    """Grab just the selected evdev node; replay only unmapped controls."""
+    def __init__(self, dev, pad, index=0):
+        self.dev, self.pad = dev, pad
+        self.interface = pad.interface if index else ""
+        cap = dev.capabilities()
+        self.keys = set(cap.get(E.EV_KEY, ()))
+        self.axes = {c: info for c, info in cap.get(E.EV_ABS, ())
+                     if c in pad.axes}
+        capabilities = {E.EV_KEY: sorted(self.keys)}
+        if self.axes:
+            capabilities[E.EV_ABS] = list(self.axes.items())
+        name = VIRTUAL_PAD_NAME if not index else f"PadBind controller companion {index}"
+        self.ui = UInput(capabilities, name=name, bustype=E.BUS_VIRTUAL,
+                         vendor=pad.identity["vendor"], product=pad.identity["product"])
+        self.grabbed = self.wait_sync = self.changed = False
+        self.held = set()
+        self.values = {}
+        self.mapping = {}
+
+    def acquire(self, mapping):
+        if self.grabbed:
+            return True
+        # Let the original device deliver releases before we take it over.
+        if self.dev.active_keys() or any(
+                axis_direction(code, info, self.dev.absinfo(code).value, 0)
+                for code, info in self.axes.items()):
+            return False
+        self.dev.grab()
+        self.grabbed = True
+        self.mapping = dict(mapping)
+        self.reset()
+        return True
+
+    def write(self, typ, code, value):
+        self.ui.write(typ, code, value)
+        self.changed = True
+
+    def flush(self):
+        if self.changed:
+            self.ui.syn()
+            self.changed = False
+
+    def reset(self):
+        for code in self.held:
+            self.write(E.EV_KEY, code, 0)
+        self.held.clear()
+        for code, info in self.axes.items():
+            neutral = axis_neutral(code, info)
+            self.write(E.EV_ABS, code, neutral)
+            self.values[code] = neutral
+        self.flush()
+        self.wait_sync = False
+
+    def feed(self, event):
+        if not self.grabbed:
+            return
+        typ, code, value = event.type, event.code, event.value
+        if typ == E.EV_SYN:
+            if code == E.SYN_DROPPED:
+                self.reset()
+                self.wait_sync = True
+            elif code == E.SYN_REPORT:
+                self.wait_sync = False
+                self.flush()
+            return
+        if self.wait_sync:
+            return
+        if typ == E.EV_KEY and code in self.keys:
+            if qualified_source(source_id(typ, code), self.interface) in self.mapping:
+                return
+            if value == 1:
+                self.held.add(code)
+            elif value == 0:
+                self.held.discard(code)
+            self.write(typ, code, value)
+        elif typ == E.EV_ABS and code in self.axes:
+            neutral = axis_neutral(code, self.axes[code])
+            direction = (value > neutral) - (value < neutral)
+            if qualified_source(source_id(typ, code, direction), self.interface) in self.mapping:
+                value = neutral
+            if self.values.get(code) != value:
+                self.values[code] = value
+                self.write(typ, code, value)
+
+    def release(self):
+        if self.grabbed:
+            try:
+                self.reset()
+            finally:
+                self.dev.ungrab()
+                self.grabbed = False
+
+    def close(self):
+        try:
+            self.release()
+        finally:
+            self.ui.close()
+
+
+class ControllerFilter:
+    """Acquire all interfaces of the selected physical controller or none."""
+    def __init__(self, dev, pad):
+        self.filters = []
+        try:
+            for i, (node, member) in enumerate(zip(dev.devices, pad.members)):
+                self.filters.append(NativeFilter(node, member, index=i))
+        except Exception:
+            self.close()
+            raise
+
+    @property
+    def grabbed(self):
+        return all(f.grabbed for f in self.filters)
+
+    def acquire(self, mapping):
+        if self.grabbed:
+            return True
+        try:
+            if all(f.acquire(mapping) for f in self.filters):
+                return True
+        except Exception:
+            self.release()
+            raise
+        self.release()
+        return False
+
+    def feed(self, event):
+        self.filters[event.interface_index].feed(event)
+
+    def release(self):
+        self._all("release")
+
+    def close(self):
+        self._all("close")
+
+    def _all(self, method):
+        failure = None
+        for f in self.filters:
+            try:
+                getattr(f, method)()
+            except OSError as ex:
+                failure = ex
+        if failure:
+            raise failure
+
+
+def open_filter(dev, pad):
+    return ControllerFilter(dev, pad) if isinstance(dev, ControllerDevice) else NativeFilter(dev, pad)
+
+
 def start_output(mapping, reusable=False):
     if not mapping:
         raise ValueError("Add at least one binding first.")
@@ -532,22 +695,37 @@ def focus_mode(focused, enabled, bound):
     return "play" if enabled and bound else "idle"
 
 
-def run_profile(path, trace=False):
+def run_profile(path, trace=False, allow_native=False):
     data = read_profile(path)
     pad = resolve(discover()[0], data["device"])
     mapping = {k: v for k, v in data["mapping"].items() if k in pad.sources}
     dev = open_controller(pad)
-    out = None
+    out = native = None
     try:
         current = pad_info(dev)
         if not current or current.identity != pad.identity:
             raise ValueError("Controller changed. Try again.")
-        state = InputState(current, dev)
         out = start_output(mapping)
-        print("Waiting for Linux to register the virtual keyboard…", flush=True)
+        if not allow_native:
+            native = open_filter(dev, current)
+        print("Waiting for Linux to register the virtual inputs…", flush=True)
         time.sleep(OUTPUT_SETTLE_SECONDS)
+        if native and not native.acquire(mapping):
+            print("Release controller buttons and center sticks to start filtering.", flush=True)
+            while not native.acquire(mapping):
+                time.sleep(0.05)
+        # Discard startup events that the original controller may already
+        # have delivered while we were waiting for the grab.
+        try:
+            for _ in dev.read():
+                pass
+        except BlockingIOError:
+            pass
+        state = InputState(current, dev)
         print(f"Mapping {pad.name}. Press Ctrl+C here to stop.", flush=True)
         for event in dev.read_loop():
+            if native:
+                native.feed(event)
             transitions = state.feed(event)
             emitted = out.apply(transitions)
             if trace:
@@ -562,7 +740,11 @@ def run_profile(path, trace=False):
             if out:
                 out.close()
         finally:
-            dev.close()
+            try:
+                if native:
+                    native.close()
+            finally:
+                dev.close()
 
 STARTERS = ("Xbox starter", "PlayStation starter")
 
@@ -1155,11 +1337,37 @@ def draw_controller(canvas, pad, selected, mapping, lit=(), sticks=True, picture
     return PictureView(scale,total,{src:(x,y,rx,ry) for src,x,y,rx,ry,_ in items},WIDE)
 
 
+@dataclass
+class ProfileFeedback:
+    operation: str
+    name: str
+    snapshot: dict
+
+    def message(self, mapping):
+        count = len(self.snapshot)
+        if mapping != self.snapshot:
+            return f"{self.operation} {self.name} · current binds have changed"
+        if self.operation == "Saved preset":
+            return f"Saved preset: {self.name} · {count} binds already active"
+        if self.operation == "Saved":
+            return f"Saved {self.name} · {count} binds ready"
+        return f"Loaded {self.name} · {count} binds active"
+
+
 def gui(path):
     import tkinter as tk
     from tkinter import filedialog, font as tkfont, messagebox, ttk
-    root = tk.Tk()
-    root.title("PadBind 0.10 • USB Controller Mapper")
+    root = tk.Tk(className="PadBind")
+    icon_paths = (Path("/usr/share/icons/hicolor/128x128/apps/padbind.png"),
+                  Path(__file__).resolve().parent / "packaging/padbind.png")
+    for icon_path in icon_paths:
+        if icon_path.is_file():
+            try:
+                root.iconphoto(True, tk.PhotoImage(master=root, file=str(icon_path)))
+                break
+            except tk.TclError:
+                pass
+    root.title(f"PadBind {VERSION} · USB Controller Mapper")
     root.geometry(f"{min(1330, root.winfo_screenwidth()-48)}x{min(790, root.winfo_screenheight()-88)}")
     root.minsize(540, 455)
     font = tkfont.nametofont("TkDefaultFont", root=root)
@@ -1168,7 +1376,7 @@ def gui(path):
 
     class Window:
         def __init__(self):
-            self.pad = self.dev = self.state = self.out = None
+            self.pad = self.dev = self.state = self.out = self.native = None
             self.mapping, self.pads, self.edits = {}, [], {}
             self.listening = False
             self.capture_target = None
@@ -1177,8 +1385,11 @@ def gui(path):
             self.focus_state = "idle"
             self.output_error = ""
             self.auto_play = tk.BooleanVar(value=True)
+            self.filter_native = tk.BooleanVar(value=True)
             self.x11_capture = root.tk.call("tk", "windowingsystem") == "x11"
             self.status, self.key = tk.StringVar(), tk.StringVar()
+            self.profile_label = tk.StringVar()
+            self.profile_feedback = None
             self.live = LiveTest()
             self.lights = frozenset()
             self.live_input, self.live_key, self.live_mode = (tk.StringVar() for _ in range(3))
@@ -1294,12 +1505,15 @@ def gui(path):
             profiles.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(0, 7))
             ttk.Combobox(profiles, textvariable=self.preset, values=STARTERS,
                          width=18, state="readonly").pack(side="left")
-            ttk.Button(profiles, text="Load preset", command=self.load_starter).pack(side="left", padx=4)
-            ttk.Button(profiles, text="Load custom", command=self.load_custom).pack(side="left", padx=4)
-            ttk.Button(profiles, text="Save custom", command=self.save_custom).pack(side="right")
+            ttk.Button(profiles, text="Load starter", command=self.load_starter).pack(side="left", padx=4)
+            ttk.Button(profiles, text="Load preset", command=self.load_custom).pack(side="left", padx=4)
+            ttk.Button(profiles, text="Save preset", command=self.save_custom).pack(side="right")
             self.start_btn = ttk.Checkbutton(b, text="Run when PadBind loses focus",
                                              variable=self.auto_play, command=self.toggle)
-            self.start_btn.grid(row=6, column=0, columnspan=2, sticky="w")
+            ttk.Label(profiles, textvariable=self.profile_label, wraplength=240).pack(side="right", padx=8)
+            self.start_btn.grid(row=6, column=0, sticky="w")
+            ttk.Checkbutton(b, text="Block mapped controller input", variable=self.filter_native,
+                            command=self.stop).grid(row=6, column=1, sticky="w")
             ttk.Label(b, textvariable=self.status, wraplength=640).grid(row=7, column=0, columnspan=2, sticky="ew", pady=(8, 0))
             root.protocol("WM_DELETE_WINDOW", self.close)
             root.bind("<Escape>", lambda e: self.cancel_selection() if self.can_edit() else None)
@@ -1309,13 +1523,24 @@ def gui(path):
         def stop(self):
             self.output_warming = False
             self.output_error = ""
+            if self.native:
+                native, self.native = self.native, None
+                try:
+                    native.close()
+                except OSError:
+                    pass  # Closing the controller FD also releases the grab.
+                    if self.dev:
+                        self.dev.close()
+                        self.dev = self.state = None
+                    self.output_error = "Controller connection lost · click Refresh"
             if self.out:
                 output, self.out = self.out, None
                 try:
                     output.close()
                 except OSError:
                     pass
-                self.status.set("Mapping stopped.")
+                if not self.output_error:
+                    self.status.set("Mapping stopped.")
             self.listening = False
             self.listen_btn.configure(text="Listen once")
             self.entry.configure(state="normal")
@@ -1335,6 +1560,7 @@ def gui(path):
             if self.dev:
                 self.dev.close()
             self.dev = self.state = self.pad = None
+            self.profile_feedback = None
             self.live.reset()
             self.observed.clear()
             self.lights = frozenset()
@@ -1383,6 +1609,7 @@ def gui(path):
                     data = read_profile(path)
                     if resolve(self.pads, data["device"]) == picked:
                         self.mapping = {k: v for k, v in data["mapping"].items() if k in self.pad.sources}
+                        self.profile_feedback = ProfileFeedback("Loaded", "default profile", self.mapping.copy())
                 except (OSError, ValueError):
                     pass
                 cached = self.edits.get(tuple(sorted(self.pad.identity.items())))
@@ -1413,9 +1640,13 @@ def gui(path):
             return self.window_focused()
 
         def sending(self):
-            return self.focus_state == "play" and self.out is not None and not self.output_warming
+            return (self.focus_state == "play" and self.out is not None and not self.output_warming
+                    and not self.output_error and (not self.filter_native.get()
+                                                    or bool(self.native and self.native.grabbed)))
 
         def update_readout(self):
+            self.profile_label.set(self.profile_feedback.message(self.mapping) if self.profile_feedback else
+                                   f"{len(self.mapping)} current binds" if self.pad else "")
             observed, output = self.live.readout(self.mapping, self.sending(),
                                                  self.pad.label if self.pad else label)
             tested = f" · tested {len(self.observed)}/{len(self.pad.sources)} inputs" if self.pad else ""
@@ -1430,13 +1661,15 @@ def gui(path):
             elif not self.auto_play.get():
                 mode = "Output off · auto-run unchecked"
             elif self.focus_state == "play":
-                mode = "Starting virtual keyboard…" if self.output_warming else "Running · close PadBind when done"
+                mode = ("Starting virtual inputs…" if self.output_warming else
+                        "Running · close PadBind when done" if self.sending() else
+                        "Release controller buttons and center sticks to start")
             else:
                 mode = "Editing · output paused · switch to your game to play"
             self.live_mode.set(mode)
             title_state = ("Not running" if self.output_error else "Running" if self.sending() else
                            "Editing" if self.focus_state == "edit" else "Output off")
-            root.title(f"PadBind 0.10 · {title_state}")
+            root.title(f"PadBind {VERSION} · {title_state}")
 
         def set_picture(self, picture):
             self.picture = migrate_picture_positions(self.pad, picture) if self.pad else picture
@@ -1775,9 +2008,10 @@ def gui(path):
                     parent=root):
                 return
             self.mapping = mapping
+            self.profile_feedback = ProfileFeedback("Loaded", source, mapping.copy())
             self.live.cancel_pending()
             self.render()
-            self.status.set(f"Loaded {source}: {len(mapping)} bindings. Edit or save a custom copy.")
+            self.status.set(f"Loaded {source}. The list is updated. Switch away to use these binds.")
 
         def load_starter(self):
             if not self.can_edit_profile():
@@ -1821,7 +2055,9 @@ def gui(path):
                     if selected != target:
                         raise ValueError("Choose a valid profile name ending in .json.")
                     save_profile(target, self.pad, self.mapping)
-                    self.status.set(f"Saved custom profile: {target.stem}.")
+                    self.profile_feedback = ProfileFeedback("Saved preset", target.stem, self.mapping.copy())
+                    self.update_readout()
+                    self.status.set(f"Saved preset {target.stem}. You’re already using these binds; no reload needed.")
             except (OSError, ValueError) as ex:
                 self.status.set(str(ex))
 
@@ -1831,7 +2067,9 @@ def gui(path):
                 return
             try:
                 save_profile(path, self.pad, self.mapping)
-                self.status.set(f"Saved {len(self.mapping)} bindings to {path}.")
+                self.profile_feedback = ProfileFeedback("Saved", "default profile", self.mapping.copy())
+                self.update_readout()
+                self.status.set("Default profile saved. This is what PadBind opens next time.")
             except OSError as ex:
                 self.status.set(str(ex))
 
@@ -1849,6 +2087,8 @@ def gui(path):
                 # across the edit/play boundary.
                 if self.out:
                     self.out.release()
+                if self.native and mode != "play":
+                    self.native.release()
                 self.cancel_edit_session()
                 self.live.last_output = None
                 self.focus_state = mode
@@ -1857,6 +2097,8 @@ def gui(path):
             if mode == "play" and self.out is None and not self.output_error:
                 try:
                     self.out = start_output(self.mapping, reusable=True)
+                    if self.filter_native.get():
+                        self.native = open_filter(self.dev, self.pad)
                     self.output_ready_at = now + OUTPUT_SETTLE_SECONDS
                     self.output_warming = True
                 except (OSError, ValueError, UInputError) as ex:
@@ -1869,6 +2111,12 @@ def gui(path):
                     self.status.set("See the README for Linux permissions. No keystrokes are being sent.")
             if self.output_warming and now >= self.output_ready_at:
                 self.output_warming = False
+            if mode == "play" and self.native and not self.output_warming and not self.output_error:
+                try:
+                    self.native.acquire(self.mapping)
+                except OSError as ex:
+                    self.output_error = f"Not running · could not take control of the gamepad: {ex}"
+                    self.status.set("Close any other remapper, then uncheck and recheck auto-run to retry.")
 
         def poll(self):
             now = time.monotonic()
@@ -1877,11 +2125,13 @@ def gui(path):
                 self.sharing = False
             changed = False
             try:
-                previous = self.focus_state, self.output_warming, self.output_error
+                previous = self.focus_state, self.output_warming, self.output_error, self.sending()
                 self.update_focus(now)
-                changed = previous != (self.focus_state, self.output_warming, self.output_error)
+                changed = previous != (self.focus_state, self.output_warming, self.output_error, self.sending())
                 if self.dev and (isinstance(self.dev, ControllerDevice) or select.select([self.dev.fd], [], [], 0)[0]):
                     for event in self.dev.read():
+                        if self.native:
+                            self.native.feed(event)
                         for src, down in self.state.feed(event):
                             if src and down:
                                 self.observed.add(src)
@@ -1961,6 +2211,7 @@ def inspect_controller(path=None):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--version", action="version", version=f"PadBind {VERSION}")
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="list readable USB gamepads and bindable inputs")
     mode.add_argument("--inspect", nargs="?", const="", metavar="EVENT_PATH",
@@ -1968,11 +2219,12 @@ def main():
     mode.add_argument("--import-controller", type=Path, metavar="JSON", help="validate and import a community layout into the repository database")
     mode.add_argument("--submit-controller", type=Path, metavar="JSON", help="upload an exported controller layout using gh auth")
     mode.add_argument("--run", action="store_true", help="run a saved profile without the GUI")
+    cli.add_argument("--allow-native", action="store_true", help="with --run, also pass mapped controls through as native gamepad input")
     cli.add_argument("--trace", action="store_true", help="with --run, show controller presses and keyboard writes")
     cli.add_argument("--profile", type=Path, default=PROFILE, help="path to a profile JSON file")
     args = cli.parse_args()
-    if args.trace and not args.run:
-        cli.error("--trace requires --run")
+    if (args.trace or args.allow_native) and not args.run:
+        cli.error("--trace and --allow-native require --run")
     try:
         if args.import_controller:
             print(import_record(args.import_controller))
@@ -1993,7 +2245,7 @@ def main():
         elif args.inspect is not None:
             inspect_controller(args.inspect or None)
         elif args.run:
-            run_profile(args.profile, trace=args.trace)
+            run_profile(args.profile, trace=args.trace, allow_native=args.allow_native)
         else:
             gui(args.profile)
     except (OSError, ValueError, RuntimeError, UInputError) as ex:

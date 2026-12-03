@@ -465,6 +465,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(sink.events, [(KEY, E.KEY_Z, 1)])
         self.assertEqual(live.readout(mapping, False)[1], "Z · preview")
 
+    def test_profile_confirmation_distinguishes_saved_current_and_changed_binds(self):
+        current = {"1:310:0": "KEY_G"}
+        saved = p.ProfileFeedback("Saved preset", "PokeMMO", current.copy())
+        self.assertEqual(saved.message(current), "Saved preset: PokeMMO · 1 binds already active")
+        current["1:310:0"] = "KEY_Z"
+        self.assertIn("current binds have changed", saved.message(current))
+        loaded = p.ProfileFeedback("Loaded", "PokeMMO", current.copy())
+        self.assertIn("binds active", loaded.message(current))
+
     def test_focus_controls_play_and_edit_exclusively(self):
         self.assertEqual(p.focus_mode(True, True, True), "edit")
         self.assertEqual(p.focus_mode(False, True, True), "play")
@@ -506,7 +515,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(p.read_profile(path)["mapping"], {src: "KEY_Z"})
 
     def test_standalone_usb_keyboard_is_not_discovered_as_a_controller(self):
-        keyboard = NS(info=NS(bustype=E.BUS_USB),
+        keyboard = NS(info=NS(bustype=E.BUS_USB), name="Keyboard",
                       capabilities=lambda: {KEY: [E.KEY_A, E.KEY_Z, E.KEY_SPACE, E.KEY_F13]})
         self.assertIsNone(p.pad_info(keyboard))
 
@@ -520,6 +529,57 @@ class Tests(unittest.TestCase):
         self.assertIn("KEY_F13 = 1", captured.getvalue())
         self.assertIn("KEY_F13 = 0", captured.getvalue())
         u.assert_not_called()
+
+    def test_native_filter_blocks_mapped_button_but_replays_other_button(self):
+        pad, sink, keyboard = fake_pad(), Recorder(), Recorder()
+        dev = NS(capabilities=lambda: {KEY: [E.BTN_SOUTH, E.BTN_EAST]},
+                 active_keys=lambda: [], grab=lambda: None, ungrab=lambda: None)
+        mapping = {p.source_id(KEY, E.BTN_SOUTH): "KEY_G"}
+        with patch.object(p, "UInput", return_value=sink):
+            native = p.NativeFilter(dev, pad)
+        self.assertTrue(native.acquire(mapping))
+        out, state = p.Output(mapping, keyboard), p.InputState(pad)
+        for e in (event(KEY, E.BTN_SOUTH, 1), event(KEY, E.BTN_EAST, 1),
+                  event(KEY, E.BTN_SOUTH, 0), event(E.EV_SYN, E.SYN_REPORT, 0)):
+            native.feed(e)
+            out.apply(state.feed(e))
+        self.assertEqual(sink.events, [(KEY, E.BTN_EAST, 1)])
+        self.assertEqual(keyboard.events, [(KEY, E.KEY_G, 1), (KEY, E.KEY_G, 0)])
+        native.close()
+        self.assertEqual(sink.events[-1], (KEY, E.BTN_EAST, 0))
+        self.assertTrue(sink.closed)
+
+    def test_native_filter_neutralizes_only_mapped_axis_side(self):
+        pad, sink = fake_pad(), Recorder()
+        dev = NS(capabilities=lambda: {KEY: [E.BTN_SOUTH], ABS: list(pad.axes.items())},
+                 active_keys=lambda: [], absinfo=lambda code: pad.axes[code],
+                 grab=lambda: None, ungrab=lambda: None)
+        with patch.object(p, "UInput", return_value=sink):
+            native = p.NativeFilter(dev, pad)
+        native.acquire({p.source_id(ABS, E.ABS_X, 1): "KEY_RIGHT",
+                        p.source_id(ABS, E.ABS_HAT0X, -1): "KEY_LEFT",
+                        p.source_id(ABS, E.ABS_Z, 1): "KEY_ENTER"})
+        sink.events.clear()
+        for e in (event(ABS, E.ABS_X, -20000), event(ABS, E.ABS_X, 24000),
+                  event(ABS, E.ABS_HAT0X, 1), event(ABS, E.ABS_HAT0X, -1),
+                  event(ABS, E.ABS_Z, 255)):
+            native.feed(e)
+        self.assertEqual(sink.events, [(ABS, E.ABS_X, -20000), (ABS, E.ABS_X, 0),
+                                       (ABS, E.ABS_HAT0X, 1), (ABS, E.ABS_HAT0X, 0)])
+
+    def test_native_filter_waits_for_release_and_ungrabs_on_close(self):
+        pad, sink, calls = fake_pad(), Recorder(), []
+        keys = [E.BTN_SOUTH]
+        dev = NS(capabilities=lambda: {KEY: [E.BTN_SOUTH]}, active_keys=lambda: keys,
+                 grab=lambda: calls.append("grab"), ungrab=lambda: calls.append("ungrab"))
+        with patch.object(p, "UInput", return_value=sink):
+            native = p.NativeFilter(dev, pad)
+        self.assertFalse(native.acquire({}))
+        self.assertEqual(calls, [])
+        keys.clear()
+        self.assertTrue(native.acquire({}))
+        native.close()
+        self.assertEqual(calls, ["grab", "ungrab"])
 
     def test_usb_capabilities(self):
         pad = fake_pad()

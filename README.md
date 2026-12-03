@@ -1,8 +1,18 @@
-# PadBind 0.10 for Ubuntu
+# PadBind 0.11.1 for Ubuntu
 
-Pick a wired USB gamepad, see its bindable buttons and axes, and map them to keyboard keys. PadBind uses Linux evdev and a uinput virtual keyboard. It doesn't use GTK, X11 key injection, or a PokéMMO mod. It never installs a daemon, edits udev rules, grabs your controller, or starts mapping at login. Currently wired USB gamepads only, one key per input, a quick-save profile plus optional named profiles.
+Pick a wired USB gamepad, see its bindable buttons and axes, and map them to keyboard keys. PadBind uses Linux evdev and a uinput virtual keyboard. It doesn't use GTK, X11 key injection, or a PokéMMO mod. It never installs a daemon, edits udev rules, writes to your physical controller, or starts mapping at login. Currently wired USB gamepads only, one key per input, a quick-save profile plus optional named profiles.
 
-## Start
+## Install on Ubuntu
+
+Download the .deb, then run from that folder:
+
+    sudo apt install ./padbind_0.11.1_all.deb
+
+Open **PadBind** from the app menu, or run `padbind` from a terminal. Your existing profiles carry over. Close any old PadBind GUI or terminal runner before opening the installed app. Installing does not grant permission to use `/dev/uinput`; see below if the app reports an access error.
+
+For the installed package, use `padbind --inspect` to inspect inputs, or `sudo padbind --run --trace --profile "${XDG_CONFIG_HOME:-$HOME/.config}/padbind/profile.json"` for terminal mapping. To uninstall, run `sudo apt remove padbind`. This keeps your saved profiles.
+
+## Start from the source ZIP
 
 Open a terminal in the extracted PadBind folder:
 
@@ -13,10 +23,10 @@ Open a terminal in the extracted PadBind folder:
 2. **Press once** to flash a control yellow and see it in **Live Test**. **Double-press** the same button, or return a stick to center and move it in the same direction twice, to select it and leave it yellow. This works only while the PadBind window has focus. You can also click a control or select a row.
 3. After a double-press or double-move, press the actual keyboard key while PadBind has focus. Arrows, function keys, Enter, Tab, Escape and modifiers are accepted as single keys when the desktop passes them to the app. It binds immediately with no Enter or Set key step. For an input you select by clicking, use **Capture key** first, or type a key name such as **Z**, **UP**, **ENTER**, or **LEFTSHIFT** and click **Set key**. The control turns green with the assigned key and the row on the right shows the full key name. Long names may be shortened on the diagram. Use **Cancel capture** or **Cancel select** to leave the binding unchanged. Escape itself can be bound while capturing.
 4. Stick directions are optional: map each one independently if you want, or hide them with **Show stick directions**. Hiding directions doesn't remove or disable any bindings you've already made. Neither starter assigns the sticks.
-5. **Save profile** saves the quick profile that opens by default. **Save custom** keeps a separate named copy, and **Load custom** restores a named profile for that controller model. **Xbox starter** and **PlayStation starter** are editable keyboard starting points for reported standard inputs, not universal game defaults. Both use arrow keys for the D-pad and Z/X/A/S for the four face inputs. The back/shoulder keys differ; check the binding list after loading.
+5. **Save profile** saves the quick profile that opens by default. **Save preset** keeps a separate named copy of the active binds and confirms it is saved; the list stays the same. **Load preset** replaces the current binds with a named copy and updates the list. **Xbox starter** and **PlayStation starter** are editable keyboard starting points for reported standard inputs, not universal game defaults. Both use arrow keys for the D-pad and Z/X/A/S for the four face inputs. The back/shoulder keys differ; check the binding list after loading.
 6. **Click away, switch windows, or minimize PadBind** to use your binds. The title and **Live Test** say **Running** once its virtual keyboard is ready. Controller double-taps do not arm edits while you're playing. Return to PadBind to pause output and edit again. Pending captures are cancelled when you leave, and held virtual keys are released when you come back. Save your profile and **close PadBind when you're done**. Uncheck **Run when PadBind loses focus** to stop sending without closing. The first switch away may take about a second while Linux registers the virtual keyboard.
 
-Close other remappers while testing. Raw controller events still reach games, so if your game is taking the button AND the virtual key, clear the game's conflicting native controller bind while using PadBind.
+**Block mapped controller input** is on by default. While playing, only PadBind reads the selected physical controller, and mapped controls reach apps only as keyboard keys. Unmapped buttons and stick directions are passed through on **PadBind filtered controller**. If your game lets you choose a controller, select that virtual device for the unmapped controls. The physical controller may still be listed; while PadBind is running, it won't send controls directly. PadBind returns normal access when focused or closed. Rumble and separate controller interfaces are not forwarded. Close other remappers first. If the virtual controller is incompatible with a game, uncheck the option to get the old behavior, which sends both inputs for mapped controls.
 
 ## If bindings look right but nothing types
 
@@ -59,6 +69,8 @@ If `setfacl` is not installed, it is available in Ubuntu's `acl` package. Otherw
 
 ## Terminal mode (no focus switching)
 
+Filtering is also on in terminal mode; add `--allow-native` for the old behavior. The terminal runner reads the default profile only at startup unless you give it a different path. Use **Save profile**, then stop and restart the runner to pick up changes. Saving a named preset alone does not change the running terminal mapper.
+
 Keep the GUI unprivileged. Save the profile, close PadBind (or make sure mapping is stopped), and run the saved profile from the extracted folder:
 
     sudo -- /usr/bin/python3 -I "$PWD/padbind.py" --run --trace --profile "${XDG_CONFIG_HOME:-$HOME/.config}/padbind/profile.json"
@@ -89,3 +101,5 @@ The automated tests use simulated controller events, a fake keyboard sink, and a
 
 The profile location and file format are unchanged. Close the old app before opening the new version. For a live display test with a simulated 25-input controller, run `/usr/bin/python3 test_ui.py` in a desktop session; this opens a test window briefly and does not inject keystrokes.
 # PadBind
+
+To build an installer from Git, run `./packaging/build-deb.sh`. See [APT repository publishing](packaging/APT.md) for signed repository setup.

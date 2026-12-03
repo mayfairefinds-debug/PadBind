@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python3 -I -c 'import runpy, sys; sys.path.insert(0, "/usr/lib/padbind"); runpy.run_path("/usr/lib/padbind/padbind.py", run_name="__main__")' "$@"

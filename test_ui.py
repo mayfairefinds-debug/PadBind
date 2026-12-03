@@ -27,6 +27,8 @@ def smoke():
                         (E.ABS_X, -32768, 32767), (E.ABS_Y, -32768, 32767),
                         (E.ABS_RX, -32768, 32767), (E.ABS_RY, -32768, 32767),
                         (E.ABS_Z, 0, 255), (E.ABS_RZ, 0, 255)]]}, close=lambda: None)
+    dev.grab = dev.ungrab = lambda: None
+    dev.absinfo = lambda code: dict(dev.capabilities()[E.EV_ABS])[code]
     queued = []
     def read_events():
         os.read(readfd, 1)
@@ -38,15 +40,15 @@ def smoke():
     assert len(pad.sources) == 25
     real_tk, failures = tk.Tk, []
     from test_padbind import Recorder
-    keyboard = Recorder()
+    keyboard, gamepad = Recorder(), Recorder()
 
     def descendants(widget):
         for child in widget.winfo_children():
             yield child
             yield from descendants(child)
 
-    def create_root():
-        root = real_tk()
+    def create_root(*args, **kwargs):
+        root = real_tk(*args, **kwargs)
         font.nametofont("TkDefaultFont", root=root).configure(size=18)
         root.report_callback_exception = lambda *err: failures.append(err[1])
         root.after(200, lambda: exercise(root))
@@ -188,7 +190,7 @@ def smoke():
     try:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "test.json"
-            with patch.object(p, "submit_controller", return_value="https://github.com/example/issues/1"), patch.object(tk, "Tk", create_root), patch.object(p, "discover", return_value=([pad], 0)), patch.object(p, "InputDevice", return_value=dev), patch.object(p, "UInput", return_value=keyboard), patch.object(p, "OUTPUT_SETTLE_SECONDS", 0):
+            with patch.object(p, "submit_controller", return_value="https://github.com/example/issues/1"), patch.object(tk, "Tk", create_root), patch.object(p, "discover", return_value=([pad], 0)), patch.object(p, "InputDevice", return_value=dev), patch.object(p, "UInput", side_effect=lambda *a, **k: gamepad if k["name"] == p.VIRTUAL_PAD_NAME else keyboard), patch.object(p, "OUTPUT_SETTLE_SECONDS", 0):
                 p.gui(path)
         if failures:
             raise AssertionError(f"UI smoke test failed: {failures}")
