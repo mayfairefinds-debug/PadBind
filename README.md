@@ -1,8 +1,10 @@
-<img width="3706" height="2096" alt="image" src="https://github.com/user-attachments/assets/6e460ce8-12f9-4196-b9e0-1f8d94a7d7cf" />
-
 # PadBind 0.11.1 for Ubuntu
 
-Pick a wired USB gamepad, see its bindable buttons and axes, and map them to keyboard keys. PadBind uses Linux evdev and a uinput virtual keyboard. It doesn't use GTK, X11 key injection, or a PokéMMO mod. It never installs a daemon, edits udev rules, writes to your physical controller, or starts mapping at login. Currently wired USB gamepads only, one key per input, a quick-save profile plus optional named profiles.
+    Pick a wired USB gamepad, see its bindable buttons and axes, and map them to keyboard keys. PadBind uses Linux evdev and a uinput virtual keyboard. It doesn't use GTK, X11 key injection, or a PokéMMO mod. It never installs a daemon, edits udev rules, writes to your physical controller, or starts mapping at login. Currently wired USB gamepads only, one key per input, a quick-save profile plus optional named profiles.
+
+
+<img width="3706" height="2096" alt="image" src="https://github.com/user-attachments/assets/b66cff63-67cc-4191-874e-334840fe2a6b" />
+
 
 ## Install on Ubuntu
 
