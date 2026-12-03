@@ -34,14 +34,16 @@ The controller area puts **Bumpers / Edge** above equally sized **Top / Front** 
 
 - **Xbox Pro** provides four teachable rear paddle positions.
 - **Switch Pro V** is the five-button off-brand Xbox-style layout: **−**, **T**, **Home**, **O** (screenshot), **+**, plus rear **M1**, **M2**, **Vibrate**, **Light**, and **Wireless** positions.
-- Click a blank teachable position and press that physical control once. Then assign it a keyboard key just like any other input. Right-click a teachable position to reteach it if the preset guessed the wrong input. Switch to **Custom** to move learned controls. Teaching a spot doesn't change its existing keybind.
-- An unassigned position is not evidence of an input. All unbound buttons are blank; only assigned keyboard keys appear on their buttons. PadBind can learn a button only if it produces a supported event on the selected gamepad input device. Buttons that only change the controller's firmware settings, disconnect it, or repeat another button's exact event cannot be bound independently. If Live Test has no response, the slot stays unassigned.
+- Only controls reported by the readable Linux input interfaces are drawn. Unreported paddle, turbo, vibration, lighting and wireless positions are omitted. In **Custom**, drag an extra reported control onto the rear picture to match the physical controller. Existing learned positions are preserved.
+- Firmware-only controls and controls repeating another button's exact event on the same interface cannot be bound independently. A reported capability is not proof of a working physical button: press each control and check Live Test. The tested-input count shows how much of the report you have verified.
 
-1. Plug in a USB pad and check **First guess** next to the Picture picker. PadBind starts with known Xbox and PlayStation USB IDs, then looks at the name and button/axis pattern. If it can't tell, it uses **Detected**. A previously selected picture is respected. The first-guess line still shows what automatic detection chose.
-2. Press buttons, triggers, and sticks in preview and compare the highlights to where those controls are on the real pad.
-3. Click **Confirm layout** if it matches. If not, switch the picture or arrange **Custom** first, then click **Confirm layout**. Your bindings are unchanged by these steps.
+1. The scanner reads all accessible input interfaces belonging to the **same physical USB device**, including companion keyboard interfaces. Separate keyboards and other USB devices are not included. Inputs with the same event code on different interfaces remain independent. If an interface is inaccessible, Refresh shows a warning.
+2. **First guess** uses USB IDs, the reported name and the scanned controls. Unknown models use **Detected**. An exact report match in the community catalog restores its confirmed layout, including custom coordinates and learned positions. Personal picture preferences take precedence.
+3. Test the physical controls and correct the picture before clicking **Confirm & share**. This saves the local confirmation and exports a report under `~/.config/padbind/community-submissions/` (or beside your chosen profile).
+4. Sharing uses the GitHub CLI: install `gh` and run `gh auth login` once. **Confirm & share** uploads the report and layout as a public issue in this repository. It includes USB IDs, device-reported names, capabilities, tested input IDs and picture positions. It excludes serial numbers, USB ports and keyboard bindings. Upload failure leaves the local export intact and displays a retry message.
+5. The repository workflow validates submissions and opens a database pull request. After review and merge, everyone gets the controller config with the next repository update or release. The app does not silently download catalog changes. See [database setup](controller-db/README.md) for the required GitHub Actions setting and manual import instructions.
 
-Confirmation adds to `known-controller-layouts.jsonl` next to your saved profile. It includes USB vendor/product, reported device name, supported button and axis counts/codes, first guess and reason, the confirmed choice, and whether the first guess matched. No serial, raw button presses, or keyboard bindings are logged. Nothing is uploaded. Matching device reports reuse confirmed layouts, and Custom positions keep saving separately in `picture-layouts.json`.
+Local confirmation history lives in `known-controller-layouts.jsonl` next to your profile. Picture preferences stay in `picture-layouts.json`. Profiles created for single-interface controllers still work; companion inputs use stable interface-qualified IDs.
 
 ## If the GUI reports no access to /dev/uinput
 
@@ -67,9 +69,9 @@ Wait for **Mapping**, then focus a blank text editor and press the bumper. The t
 
     /usr/bin/python3 padbind.py --inspect
 
-If more than one gamepad is plugged in, use `--list` and then `--inspect /dev/input/eventN` with the controller’s path. The inspector prints the selected gamepad input device's reported button and axis codes, then shows live changes. It does not send keys, grab the controller, or write to it. Physical labels aren't inferred. If a back paddle reports the same code as a front button, PadBind cannot distinguish them in that controller mode. If there is no event, the selected Linux input device does not expose that press. Some firmware settings buttons or alternate controller modes behave differently.
+If more than one gamepad is plugged in, use `--list` and then `--inspect /dev/input/eventN` with the controller’s path. The inspector prints the selected controller’s readable interfaces and reported button and axis codes, then shows live changes. It does not send keys, grab the controller, or write to it. Physical labels aren't inferred. If a back paddle reports the same code as a front button, PadBind cannot distinguish them in that controller mode. If there is no event, the readable controller interfaces do not expose that press. Some firmware settings buttons or alternate controller modes behave differently.
 
-Binding accepts every button code reported by the selected gamepad input device, including unfamiliar codes, but does not read separate keyboard interfaces automatically. The controller picture places detected inputs; blank teachable positions do not count as detected inputs.
+Binding accepts every button code reported by the controller’s readable interfaces, including unfamiliar codes, plus reported non-touch absolute axes. The picture contains only reported controls.
 
 ## If the controller isn't listed
 
@@ -81,7 +83,7 @@ If you get a permissions warning, an admin can compare using `sudo -- /usr/bin/p
 
 ## Tests
 
-    /usr/bin/python3 -m unittest -v test_padbind
+    /usr/bin/python3 -m unittest -v test_padbind test_controllers
 
 The automated tests use simulated controller events, a fake keyboard sink, and a diagram test double. They cover USB input enumeration logic, button and D-pad transitions, analog thresholds, profile save/load, releasing keys on interruption, the row height calculation, and how diagram clicks pick inputs. On the target PC, check hardware with one binding (A → Z) in a text editor.
 
